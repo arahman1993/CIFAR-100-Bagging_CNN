@@ -25,26 +25,36 @@ def _fmt_time(sec: float) -> str:
     return f"{sec:.1f}s"
 
 
+def _describe_delta(delta_pct_pts: float) -> str:
+    if delta_pct_pts > 0.05:
+        return f"improving by **+{delta_pct_pts:.2f}%**"
+    if delta_pct_pts < -0.05:
+        return f"trailing by **{delta_pct_pts:.2f}%**"
+    return f"matching within **{delta_pct_pts:+.2f}%**"
+
+
 def render_results_markdown(metrics: dict) -> str:
     hp = metrics["hyperparameters"]
     hw = metrics["hardware"]
     base = metrics["baseline"]
     bag = metrics["bagging"]
     hetero = metrics.get("heterogeneous")
+    is_smoke = bool(metrics.get("is_smoke_test"))
+    train_eval_mode = metrics.get("train_eval_mode", "training")
 
     lines: list[str] = []
-    if metrics.get("is_smoke_test"):
+    if is_smoke:
         lines.append(
             "> **Note:** The numbers below are from a quick `--smoke-test` run. "
-            "Run `python train.py --epochs 50 --n-estimators 5 --include-heterogeneous` "
-            "on a GPU (e.g., Google Colab T4) and re-run `python scripts/update_readme.py` "
+            "Run `python train.py --epochs 50 --n-estimators 5` on a GPU "
+            "(e.g., Google Colab T4) and re-run `python scripts/update_readme.py` "
             "to populate full benchmark results.\n"
         )
 
     lines.append(
         f"**Run Configuration:** {hp['epochs']} max epochs · batch size `{hp['batch_size']}` · "
         f"Adam (`lr={hp['learning_rate']}`) · {hp['n_estimators']} bootstrap estimators · "
-        f"augmentation={'on' if hp['use_augmentation'] else 'off'} · "
+        f"augmentation={'on' if hp['use_augmentation'] else 'off'} · seed `{hp['seed']}` (single run) · "
         f"hardware: `{hw['accelerator']}` (TensorFlow `{hw['tensorflow']}`)\n"
     )
 
@@ -76,9 +86,10 @@ def render_results_markdown(metrics: dict) -> str:
             f"| **Heterogeneous CNN (Soft Vote)** | **{_pct(hetero['soft_vote_top1'])}** | **{_pct(hetero['soft_vote_top5'])}** | **{(hetero['soft_vote_top1'] - base_top1) * 100:+.2f}%** | {_fmt_time(hetero['total_train_time_sec'])} |"
         )
 
+    train_col = "Train Top-1" if train_eval_mode == "inference" else "Train Top-1*"
     lines.append("\n### Individual Bagging Member Breakdown\n")
     lines.append(
-        "| Member | Params | Epochs | Train Top-1 | Val Top-1 | OOB Top-1 | Test Top-1 | Test Top-5 | Time |"
+        f"| Member | Params | Epochs | {train_col} | Val Top-1 | OOB Top-1 | Test Top-1 | Test Top-5 | Time |"
     )
     lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
     for m in bag["members"]:
@@ -88,10 +99,17 @@ def render_results_markdown(metrics: dict) -> str:
             f"{_pct(m['test_top1'])} | {_pct(m['test_top5'])} | {_fmt_time(m['train_time_sec'])} |"
         )
 
+    if train_eval_mode != "inference":
+        lines.append(
+            "\n*\\*`Train Top-1` in this run was logged from Keras epoch training accuracy "
+            "(with dropout and data augmentation active). Subsequent runs of `src/ensemble.py` "
+            "evaluate `Train Top-1` in inference mode on the restored weights.*"
+        )
+
     if hetero is not None:
         lines.append("\n### Individual Heterogeneous Ensemble Member Breakdown\n")
         lines.append(
-            "| Member | Params | Epochs | Train Top-1 | Val Top-1 | Test Top-1 | Test Top-5 | Time |"
+            f"| Member | Params | Epochs | {train_col} | Val Top-1 | Test Top-1 | Test Top-5 | Time |"
         )
         lines.append("| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |")
         for m in hetero["members"]:
@@ -107,27 +125,67 @@ def render_results_markdown(metrics: dict) -> str:
     lines.append("![Baseline Learning Curves](assets/baseline_learning_curves.png)\n")
     lines.append("![Bagging Learning Curves](assets/bagging_learning_curves.png)\n")
 
-    gain_base = (bag["soft_vote_top1"] - base_top1) * 100
-    gain_best = bag["ensemble_gain_over_best"] * 100
-    gain_mean = bag["ensemble_gain_over_mean"] * 100
-    lines.append("### Key Takeaways\n")
-    lines.append(
-        f"- **True soft-voting bagging works:** Combining all {hp['n_estimators']} bootstrap models "
-        f"yields **{_pct(bag['soft_vote_top1'])} Top-1** ({_pct(bag['soft_vote_top5'])} Top-5), "
-        f"improving by **{gain_mean:+.2f}%** over the average individual bootstrap model, "
-        f"**{gain_best:+.2f}%** over the single best bootstrap member, and "
-        f"**{gain_base:+.2f}%** over the standalone Baseline CNN."
-    )
-    lines.append(
-        f"- **Soft voting vs. hard voting:** Averaging softmax probabilities "
-        f"({_pct(bag['soft_vote_top1'])}) preserves model confidence across 100 classes compared "
-        f"to majority voting ({_pct(bag['hard_vote_top1'])})."
-    )
-    if hetero is not None:
+    if not is_smoke:
+        gain_base = (bag["soft_vote_top1"] - base_top1) * 100
+        gain_best = bag["ensemble_gain_over_best"] * 100
+        gain_mean = bag["ensemble_gain_over_mean"] * 100
+        soft_vs_hard = (bag["soft_vote_top1"] - bag["hard_vote_top1"]) * 100
+        compute_ratio = (
+            bag["total_train_time_sec"] / base["train_time_sec"]
+            if base["train_time_sec"] > 0
+            else float(hp["n_estimators"])
+        )
+
+        lines.append("### Key Takeaways\n")
         lines.append(
-            f"- **Bagging strong learners vs. heterogeneous weak learners:** Even when properly "
-            f"ensembled, the heterogeneous 5-architecture ensemble ({_pct(hetero['soft_vote_top1'])}) "
-            f"shows how much base-learner capacity matters on 100-class classification."
+            f"- **Bagging vs. single models:** Combining all {hp['n_estimators']} bootstrap models "
+            f"via soft voting reaches **{_pct(bag['soft_vote_top1'])} Top-1** "
+            f"({_pct(bag['soft_vote_top5'])} Top-5), {_describe_delta(gain_mean)} over the average "
+            f"individual bootstrap member ({_pct(bag['individual_mean_top1'])}), "
+            f"{_describe_delta(gain_best)} over the single best bootstrap member "
+            f"({_pct(bag['best_member_top1'])}), and {_describe_delta(gain_base)} over the "
+            f"standalone Baseline CNN ({_pct(base_top1)})."
+        )
+
+        if soft_vs_hard > 0.05:
+            vote_cmp = (
+                f"Soft voting ({_pct(bag['soft_vote_top1'])}) edges out hard majority voting "
+                f"({_pct(bag['hard_vote_top1'])}) by **+{soft_vs_hard:.2f}%** by preserving class "
+                f"probability confidence across all 100 classes."
+            )
+        elif soft_vs_hard < -0.05:
+            vote_cmp = (
+                f"Hard majority voting ({_pct(bag['hard_vote_top1'])}) outperformed soft voting "
+                f"({_pct(bag['soft_vote_top1'])}) by **{-soft_vs_hard:.2f}%** on this run."
+            )
+        else:
+            vote_cmp = (
+                f"Soft voting ({_pct(bag['soft_vote_top1'])}) and hard majority voting "
+                f"({_pct(bag['hard_vote_top1'])}) performed nearly identically ({soft_vs_hard:+.2f}%)."
+            )
+        lines.append(f"- **Soft voting vs. hard voting:** {vote_cmp}")
+
+        scaling_str = " → ".join(f"{v * 100:.2f}%" for v in bag["scaling_top1"])
+        lines.append(
+            f"- **Ensemble size scaling (1 → {len(bag['scaling_top1'])} models):** "
+            f"Top-1 accuracy progressed `{scaling_str}` as bootstrap estimators were added, "
+            f"at a total training cost of **~{compute_ratio:.1f}×** the single baseline "
+            f"({_fmt_time(bag['total_train_time_sec'])} vs. {_fmt_time(base['train_time_sec'])})."
+        )
+
+        if hetero is not None:
+            h_vs_bag = (hetero["soft_vote_top1"] - bag["soft_vote_top1"]) * 100
+            lines.append(
+                f"- **Heterogeneous vs. homogeneous bagging:** The heterogeneous 5-architecture "
+                f"ensemble reached **{_pct(hetero['soft_vote_top1'])} Top-1** "
+                f"({_pct(hetero['soft_vote_top5'])} Top-5), {_describe_delta(h_vs_bag)} compared "
+                f"to the homogeneous Bagging CNN."
+            )
+
+        lines.append(
+            f"- **Reproducibility note:** Metrics reflect a single base seed (`seed={hp['seed']}`) "
+            f"on a stratified 45k/5k/10k split; multi-seed runs can be used to measure baseline "
+            f"run-to-run variance."
         )
 
     return "\n".join(lines).strip() + "\n"

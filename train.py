@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Run CIFAR-100 Baseline CNN, Bagging CNN, and optional Heterogeneous CNN experiments.
+"""CLI entrypoint for CIFAR-100 Baseline CNN vs. Bagging CNN experiments.
 
 Examples:
     # Full GPU run (recommended on Google Colab T4/L4/A100):
-    python train.py --epochs 50 --n-estimators 5 --include-heterogeneous
+    python train.py --epochs 50 --n-estimators 5
+
+    # Include the optional 5-architecture Heterogeneous Ensemble & save test probabilities:
+    python train.py --epochs 50 --n-estimators 5 --include-heterogeneous --save-probs
 
     # Fast smoke test (CPU-friendly verification):
     python train.py --smoke-test
@@ -12,67 +15,9 @@ Examples:
 from __future__ import annotations
 
 import argparse
-from datetime import datetime, timezone
-import json
 from pathlib import Path
-import platform
 
-import tensorflow as tf
-
-from src.data import load_cifar100
-from src.ensemble import (
-    BaggingResult,
-    MemberResult,
-    evaluate_ensemble,
-    train_single_model,
-)
-from src.models import (
-    HETEROGENEOUS_CONFIGS,
-    build_baseline_cnn,
-    build_cnn_from_config,
-)
-from src.plots import (
-    plot_accuracy_comparison,
-    plot_bagging_learning_curves,
-    plot_baseline_learning_curves,
-    plot_ensemble_size_scaling,
-)
-
-
-def detect_hardware() -> dict:
-    """Return a short summary of the active TensorFlow compute environment."""
-    gpus = tf.config.list_physical_devices("GPU")
-    gpu_names: list[str] = []
-    for gpu in gpus:
-        try:
-            details = tf.config.experimental.get_device_details(gpu)
-            gpu_names.append(details.get("device_name", gpu.name))
-        except Exception:
-            gpu_names.append(gpu.name)
-    return {
-        "python": platform.python_version(),
-        "tensorflow": tf.__version__,
-        "accelerator": ", ".join(gpu_names) if gpu_names else "CPU",
-        "num_gpus": len(gpus),
-    }
-
-
-def _bagging_to_dict(result: BaggingResult) -> dict:
-    return {
-        "experiment_name": result.experiment_name,
-        "soft_vote_top1": result.soft_vote_top1,
-        "soft_vote_top5": result.soft_vote_top5,
-        "hard_vote_top1": result.hard_vote_top1,
-        "individual_mean_top1": result.individual_mean_top1,
-        "individual_std_top1": result.individual_std_top1,
-        "best_member_top1": result.best_member_top1,
-        "ensemble_gain_over_mean": result.ensemble_gain_over_mean,
-        "ensemble_gain_over_best": result.ensemble_gain_over_best,
-        "scaling_top1": result.scaling_top1,
-        "scaling_top5": result.scaling_top5,
-        "total_train_time_sec": result.total_train_time_sec,
-        "members": [m.to_summary_dict() for m in result.members],
-    }
+from src.runner import ExperimentConfig, run_experiments
 
 
 def parse_args() -> argparse.Namespace:
@@ -112,6 +57,11 @@ def parse_args() -> argparse.Namespace:
         help="Also train the 5-architecture Heterogeneous CNN Ensemble for comparison.",
     )
     parser.add_argument(
+        "--save-probs",
+        action="store_true",
+        help="Save compressed float16 test-set probability arrays to results/predictions.npz.",
+    )
+    parser.add_argument(
         "--smoke-test",
         action="store_true",
         help="Run a tiny fast subset (2 epochs, 2 estimators, 1000 train / 200 test samples) to verify the pipeline.",
@@ -120,7 +70,7 @@ def parse_args() -> argparse.Namespace:
         "--results-dir",
         type=Path,
         default=Path("results"),
-        help="Directory to write metrics.json.",
+        help="Directory to write metrics.json (and optional predictions.npz).",
     )
     parser.add_argument(
         "--assets-dir",
@@ -139,191 +89,23 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> None:
     args = parse_args()
-
-    if args.smoke_test:
-        epochs = 2
-        n_estimators = 2
-        max_train = 1000
-        max_test = 200
-        patience = 0
-    else:
-        epochs = args.epochs
-        n_estimators = args.n_estimators
-        max_train = None
-        max_test = None
-        patience = args.patience
-
-    use_augmentation = not args.no_augmentation
-    hw = detect_hardware()
-    print(f"Environment: Python {hw['python']} | TensorFlow {hw['tensorflow']} | {hw['accelerator']}")
-
-    print("Loading CIFAR-100 dataset...")
-    data = load_cifar100(
-        val_fraction=args.val_fraction,
-        seed=args.seed,
-        max_train_samples=max_train,
-        max_test_samples=max_test,
-    )
-    print(
-        f"Splits -> train: {data.x_train.shape}, val: {data.x_val.shape}, test: {data.x_test.shape}"
-    )
-
-    # 1. Baseline Single CNN (trained on full training split without bootstrap resampling)
-    print("\n=== [1/2] Training Baseline Single CNN ===")
-    baseline_result, _ = train_single_model(
-        model_builder=lambda: build_baseline_cnn(
-            name="baseline_cnn",
-            learning_rate=args.lr,
-            use_augmentation=use_augmentation,
-        ),
-        data=data,
-        epochs=epochs,
+    config = ExperimentConfig(
+        epochs=args.epochs,
         batch_size=args.batch_size,
+        lr=args.lr,
+        n_estimators=args.n_estimators,
+        val_fraction=args.val_fraction,
+        patience=args.patience,
         seed=args.seed,
-        use_bootstrap=False,
-        patience=patience,
+        use_augmentation=not args.no_augmentation,
+        include_heterogeneous=args.include_heterogeneous,
+        smoke_test=args.smoke_test,
+        save_probs=args.save_probs,
+        results_dir=args.results_dir,
+        assets_dir=args.assets_dir,
         verbose=args.verbose,
     )
-    print(
-        f"Baseline CNN -> Test Top-1: {baseline_result.test_top1 * 100:.2f}% | "
-        f"Top-5: {baseline_result.test_top5 * 100:.2f}% | Time: {baseline_result.train_time_sec:.1f}s"
-    )
-
-    # 2. Bagging CNN Ensemble (true bootstrap sampling with replacement)
-    print(f"\n=== [2/2] Training Bagging CNN Ensemble ({n_estimators} bootstrap models) ===")
-    bag_members: list[MemberResult] = []
-    bag_probs = []
-    for idx in range(n_estimators):
-        member_seed = args.seed + 100 + idx
-        member_name = f"bagging_cnn_{idx + 1}"
-        print(f"\n--- Training {member_name} (seed={member_seed}) ---")
-        m_res, m_probs = train_single_model(
-            model_builder=lambda n=member_name: build_baseline_cnn(
-                name=n,
-                learning_rate=args.lr,
-                use_augmentation=use_augmentation,
-            ),
-            data=data,
-            epochs=epochs,
-            batch_size=args.batch_size,
-            seed=member_seed,
-            use_bootstrap=True,
-            patience=patience,
-            verbose=args.verbose,
-        )
-        bag_members.append(m_res)
-        bag_probs.append(m_probs)
-        oob_str = f" | OOB Top-1: {m_res.oob_top1 * 100:.2f}%" if m_res.oob_top1 is not None else ""
-        print(
-            f"{member_name} -> Test Top-1: {m_res.test_top1 * 100:.2f}% | "
-            f"Top-5: {m_res.test_top5 * 100:.2f}%{oob_str} | Time: {m_res.train_time_sec:.1f}s"
-        )
-
-    bagging_result = evaluate_ensemble(
-        experiment_name="bagging_cnn",
-        member_results=bag_members,
-        member_probs=bag_probs,
-        y_test=data.y_test,
-    )
-    print(
-        f"\nBagging CNN Summary -> "
-        f"Soft-Vote Top-1: {bagging_result.soft_vote_top1 * 100:.2f}% | "
-        f"Top-5: {bagging_result.soft_vote_top5 * 100:.2f}% | "
-        f"Hard-Vote Top-1: {bagging_result.hard_vote_top1 * 100:.2f}% | "
-        f"Members Mean±Std: {bagging_result.individual_mean_top1 * 100:.2f}% ± "
-        f"{bagging_result.individual_std_top1 * 100:.2f}%"
-    )
-
-    # 3. Optional Heterogeneous CNN Ensemble (modernized 5-architecture ensemble from original project)
-    hetero_result: BaggingResult | None = None
-    if args.include_heterogeneous:
-        configs = HETEROGENEOUS_CONFIGS[:n_estimators] if args.smoke_test else HETEROGENEOUS_CONFIGS
-        print(f"\n=== [Bonus] Training Heterogeneous CNN Ensemble ({len(configs)} architectures) ===")
-        h_members: list[MemberResult] = []
-        h_probs = []
-        for idx, cfg in enumerate(configs):
-            member_seed = args.seed + 200 + idx
-            print(f"\n--- Training {cfg.name} (filters={cfg.block_filters}, dense={cfg.dense_units}) ---")
-            m_res, m_probs = train_single_model(
-                model_builder=lambda c=cfg: build_cnn_from_config(
-                    c,
-                    learning_rate=args.lr,
-                    use_augmentation=use_augmentation,
-                ),
-                data=data,
-                epochs=epochs,
-                batch_size=args.batch_size,
-                seed=member_seed,
-                use_bootstrap=True,
-                patience=patience,
-                verbose=args.verbose,
-            )
-            h_members.append(m_res)
-            h_probs.append(m_probs)
-            print(
-                f"{cfg.name} -> Test Top-1: {m_res.test_top1 * 100:.2f}% | "
-                f"Top-5: {m_res.test_top5 * 100:.2f}% | Time: {m_res.train_time_sec:.1f}s"
-            )
-        hetero_result = evaluate_ensemble(
-            experiment_name="heterogeneous_cnn",
-            member_results=h_members,
-            member_probs=h_probs,
-            y_test=data.y_test,
-        )
-        print(
-            f"\nHeterogeneous CNN Summary -> "
-            f"Soft-Vote Top-1: {hetero_result.soft_vote_top1 * 100:.2f}% | "
-            f"Top-5: {hetero_result.soft_vote_top5 * 100:.2f}%"
-        )
-
-    # Save metrics JSON
-    args.results_dir.mkdir(parents=True, exist_ok=True)
-    payload = {
-        "timestamp_utc": datetime.now(timezone.utc).isoformat(),
-        "is_smoke_test": bool(args.smoke_test),
-        "hardware": hw,
-        "hyperparameters": {
-            "epochs": epochs,
-            "batch_size": args.batch_size,
-            "learning_rate": args.lr,
-            "optimizer": "Adam",
-            "n_estimators": n_estimators,
-            "val_fraction": args.val_fraction,
-            "patience": patience,
-            "use_augmentation": use_augmentation,
-            "seed": args.seed,
-            "n_train": int(len(data.x_train)),
-            "n_val": int(len(data.x_val)),
-            "n_test": int(len(data.x_test)),
-        },
-        "baseline": baseline_result.to_summary_dict(),
-        "bagging": _bagging_to_dict(bagging_result),
-        "heterogeneous": _bagging_to_dict(hetero_result) if hetero_result is not None else None,
-    }
-    metrics_path = args.results_dir / "metrics.json"
-    metrics_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-    print(f"\nSaved metrics to {metrics_path}")
-
-    # Generate plots
-    args.assets_dir.mkdir(parents=True, exist_ok=True)
-    p1 = plot_baseline_learning_curves(
-        baseline_result, args.assets_dir / "baseline_learning_curves.png"
-    )
-    p2 = plot_bagging_learning_curves(
-        bagging_result, args.assets_dir / "bagging_learning_curves.png"
-    )
-    p3 = plot_accuracy_comparison(
-        baseline_result,
-        bagging_result,
-        args.assets_dir / "accuracy_comparison.png",
-        heterogeneous=hetero_result,
-    )
-    p4 = plot_ensemble_size_scaling(
-        bagging_result,
-        baseline_result,
-        args.assets_dir / "ensemble_size_scaling.png",
-    )
-    print(f"Saved plots:\n  - {p1}\n  - {p2}\n  - {p3}\n  - {p4}")
+    run_experiments(config)
 
 
 if __name__ == "__main__":

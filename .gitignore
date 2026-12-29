@@ -12,9 +12,11 @@ build/
 # Jupyter
 .ipynb_checkpoints/
 
-# Saved model weights & logs
+# Saved model weights, probability dumps & logs
 *.h5
 *.keras
+*.npz
+outputs.zip
 saved_models/
 logs/
 

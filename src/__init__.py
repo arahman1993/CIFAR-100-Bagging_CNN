@@ -27,16 +27,25 @@ from .plots import (
     plot_baseline_learning_curves,
     plot_ensemble_size_scaling,
 )
+from .runner import (
+    ExperimentConfig,
+    ExperimentOutputs,
+    detect_hardware,
+    run_experiments,
+)
 
 __all__ = [
     "BaggingResult",
     "DatasetBundle",
+    "ExperimentConfig",
+    "ExperimentOutputs",
     "HETEROGENEOUS_CONFIGS",
     "MemberResult",
     "bootstrap_sample",
     "build_baseline_cnn",
     "build_cnn_from_config",
     "build_data_augmentation",
+    "detect_hardware",
     "ensemble_predict_proba",
     "evaluate_ensemble",
     "evaluate_ensemble_scaling",
@@ -46,6 +55,7 @@ __all__ = [
     "plot_bagging_learning_curves",
     "plot_baseline_learning_curves",
     "plot_ensemble_size_scaling",
+    "run_experiments",
     "soft_vote_predictions",
     "top_k_accuracy",
 ]

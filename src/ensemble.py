@@ -206,6 +206,12 @@ def train_single_model(
     )
     elapsed = time.perf_counter() - start
 
+    train_probs = model.predict(x_fit, batch_size=batch_size, verbose=0)
+    train_top1 = float(accuracy_score(y_fit, np.argmax(train_probs, axis=1)))
+
+    val_probs = model.predict(data.x_val, batch_size=batch_size, verbose=0)
+    val_top1 = float(accuracy_score(data.y_val, np.argmax(val_probs, axis=1)))
+
     test_probs = model.predict(data.x_test, batch_size=batch_size, verbose=0)
     test_preds = np.argmax(test_probs, axis=1)
     test_top1 = float(accuracy_score(data.y_test, test_preds))
@@ -223,17 +229,14 @@ def train_single_model(
     history_dict = {
         k: [float(v) for v in vals] for k, vals in hist.history.items()
     }
-    best_val_idx = int(np.argmin(history_dict["val_loss"]))
-    train_top1 = history_dict["accuracy"][best_val_idx]
-    val_top1 = history_dict["val_accuracy"][best_val_idx]
 
     result = MemberResult(
         name=model.name,
         params=params,
         epochs_ran=len(history_dict["loss"]),
         train_time_sec=float(elapsed),
-        train_top1=float(train_top1),
-        val_top1=float(val_top1),
+        train_top1=train_top1,
+        val_top1=val_top1,
         test_top1=test_top1,
         test_top5=test_top5,
         oob_top1=oob_top1,

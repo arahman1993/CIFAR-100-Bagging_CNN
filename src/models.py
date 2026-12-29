@@ -36,7 +36,9 @@ BASELINE_CONFIG = CNNConfig(
 )
 
 # Modernized versions of the 5 varied architectures from the original course notebook
-# (3 deeper 2-block CNNs + 2 shallower 1-block CNNs), now using BatchNorm + same padding.
+# (3 deeper 2-block CNNs + 2 shallower 1-block CNNs), preserving Flatten() so their
+# parameter counts stay comparable to the original course setup rather than shrinking
+# drastically under GlobalAveragePooling2D.
 HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
     CNNConfig(
         name="hetero_cnn_1",
@@ -45,7 +47,7 @@ HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
         conv_dropout=0.25,
         dense_dropout=0.5,
         use_batch_norm=True,
-        use_global_avg_pool=True,
+        use_global_avg_pool=False,
     ),
     CNNConfig(
         name="hetero_cnn_2",
@@ -54,7 +56,7 @@ HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
         conv_dropout=0.25,
         dense_dropout=0.5,
         use_batch_norm=True,
-        use_global_avg_pool=True,
+        use_global_avg_pool=False,
     ),
     CNNConfig(
         name="hetero_cnn_3",
@@ -63,7 +65,7 @@ HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
         conv_dropout=0.25,
         dense_dropout=0.5,
         use_batch_norm=True,
-        use_global_avg_pool=True,
+        use_global_avg_pool=False,
     ),
     CNNConfig(
         name="hetero_cnn_4",
@@ -72,7 +74,7 @@ HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
         conv_dropout=0.25,
         dense_dropout=0.5,
         use_batch_norm=True,
-        use_global_avg_pool=True,
+        use_global_avg_pool=False,
     ),
     CNNConfig(
         name="hetero_cnn_5",
@@ -81,7 +83,7 @@ HETEROGENEOUS_CONFIGS: tuple[CNNConfig, ...] = (
         conv_dropout=0.25,
         dense_dropout=0.5,
         use_batch_norm=True,
-        use_global_avg_pool=True,
+        use_global_avg_pool=False,
     ),
 )
 
