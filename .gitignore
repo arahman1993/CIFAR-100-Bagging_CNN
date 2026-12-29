@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+*.egg-info/
+dist/
+build/
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Saved model weights, probability dumps & logs
+*.h5
+*.keras
+*.npz
+outputs.zip
+saved_models/
+logs/
+
+# OS / IDE
+.DS_Store
+.vscode/
+.idea/
